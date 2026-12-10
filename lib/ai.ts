@@ -81,8 +81,8 @@ async function callGemini(params: {
   jsonMode: boolean;
   responseSchema?: Schema;
 }): Promise<string> {
-  // Gemini thinking tokens count against maxOutputTokens — enforce >= 2048 (>= 1024 minimum)
-  const safeMaxTokens = Math.max(params.maxOutputTokens, 2048);
+  // Thinking tokens count against maxOutputTokens — use >= 8192 ceiling so JSON never truncates mid-object
+  const safeMaxTokens = Math.max(params.maxOutputTokens, 8192);
   const ai = new GoogleGenAI({ apiKey: params.apiKey });
 
   try {
@@ -128,8 +128,8 @@ async function callDeepSeek(params: {
   maxOutputTokens: number;
   jsonMode: boolean;
 }): Promise<string> {
-  // DeepSeek reasoning tokens also count toward max_tokens — enforce >= 2048
-  const safeMaxTokens = Math.max(params.maxOutputTokens, 2048);
+  // DeepSeek reasoning tokens also count toward max_tokens — use >= 6144 ceiling
+  const safeMaxTokens = Math.max(params.maxOutputTokens, 6144);
 
   const res = await fetch("https://api.deepseek.com/v1/chat/completions", {
     method: "POST",
@@ -166,19 +166,23 @@ async function callDeepSeek(params: {
 function extractJsonString(raw: string): string {
   const trimmed = raw.trim();
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  return fenced ? fenced[1].trim() : trimmed;
+  if (fenced) return fenced[1].trim();
+  const firstBrace = trimmed.indexOf("{");
+  const lastBrace = trimmed.lastIndexOf("}");
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    return trimmed.slice(firstBrace, lastBrace + 1);
+  }
+  return trimmed;
 }
 
-async function executeRoutedCall(params: {
-  tier: CallTier;
+export async function generateText(options: {
+  tier?: CallTier;
   systemInstruction: string;
   prompt: string;
   maxOutputTokens?: number;
-  jsonMode: boolean;
-  responseSchema?: Schema;
   bodyApiKey?: string;
 }): Promise<AiResult<string>> {
-  const { geminiKey, deepseekKey } = resolveKeys(params.bodyApiKey);
+  const { geminiKey, deepseekKey } = resolveKeys(options.bodyApiKey);
 
   if (!geminiKey && !deepseekKey) {
     return {
@@ -189,7 +193,7 @@ async function executeRoutedCall(params: {
     };
   }
 
-  const candidates = MODEL_ROUTES[params.tier].filter((c) =>
+  const candidates = MODEL_ROUTES[options.tier ?? "fast"].filter((c) =>
     c.provider === "gemini" ? Boolean(geminiKey) : Boolean(deepseekKey)
   );
 
@@ -198,27 +202,24 @@ async function executeRoutedCall(params: {
 
   for (const candidate of candidates) {
     try {
-      const requestedMax =
-        params.maxOutputTokens ?? (candidate.provider === "deepseek" ? 2048 : 2048);
-
+      const requestedMax = options.maxOutputTokens ?? 4096;
       const text =
         candidate.provider === "gemini"
           ? await callGemini({
               apiKey: geminiKey!,
               model: candidate.model,
-              systemInstruction: params.systemInstruction,
-              prompt: params.prompt,
+              systemInstruction: options.systemInstruction,
+              prompt: options.prompt,
               maxOutputTokens: requestedMax,
-              jsonMode: params.jsonMode,
-              responseSchema: params.responseSchema,
+              jsonMode: false,
             })
           : await callDeepSeek({
               apiKey: deepseekKey!,
               model: candidate.model,
-              systemInstruction: params.systemInstruction,
-              prompt: params.prompt,
+              systemInstruction: options.systemInstruction,
+              prompt: options.prompt,
               maxOutputTokens: requestedMax,
-              jsonMode: params.jsonMode,
+              jsonMode: false,
             });
 
       return {
@@ -228,8 +229,6 @@ async function executeRoutedCall(params: {
       };
     } catch (err) {
       const status = err instanceof ProviderHttpError ? err.status : 500;
-
-      // RED LINE: 401 / 403 is a key error — stop immediately, never auto-switch keys
       if (status === 401 || status === 403) {
         return {
           ok: false,
@@ -238,10 +237,8 @@ async function executeRoutedCall(params: {
             "API key missing or rejected (401/403). Please verify your API key in .env.local or Settings.",
         };
       }
-
       if (status === 429) saw429 = true;
       if (status === 404) saw404 = true;
-      // On 404 / 429 / 5xx: automatically fall through to the next candidate in MODEL_ROUTES
       continue;
     }
   }
@@ -253,7 +250,6 @@ async function executeRoutedCall(params: {
       error: "Quota hit (429) — wait a minute, or add your own Gemini API key in Settings.",
     };
   }
-
   if (saw404) {
     return {
       ok: false,
@@ -261,29 +257,11 @@ async function executeRoutedCall(params: {
       error: "Configured AI models are currently unavailable (404). Please check model configuration.",
     };
   }
-
   return {
     ok: false,
     status: 502,
     error: "AI service temporarily unavailable. Please retry in a moment.",
   };
-}
-
-export async function generateText(options: {
-  tier?: CallTier;
-  systemInstruction: string;
-  prompt: string;
-  maxOutputTokens?: number;
-  bodyApiKey?: string;
-}): Promise<AiResult<string>> {
-  return executeRoutedCall({
-    tier: options.tier ?? "fast",
-    systemInstruction: options.systemInstruction,
-    prompt: options.prompt,
-    maxOutputTokens: options.maxOutputTokens ?? 2048,
-    jsonMode: false,
-    bodyApiKey: options.bodyApiKey,
-  });
 }
 
 export async function generateJSON<T>(options: {
@@ -295,41 +273,101 @@ export async function generateJSON<T>(options: {
   maxOutputTokens?: number;
   bodyApiKey?: string;
 }): Promise<AiResult<T>> {
-  const rawResult = await executeRoutedCall({
-    tier: options.tier ?? "fast",
-    systemInstruction: options.systemInstruction,
-    prompt: options.prompt,
-    maxOutputTokens: options.maxOutputTokens ?? 2048,
-    jsonMode: true,
-    responseSchema: options.responseSchema,
-    bodyApiKey: options.bodyApiKey,
-  });
+  const { geminiKey, deepseekKey } = resolveKeys(options.bodyApiKey);
 
-  if (!rawResult.ok) {
-    return rawResult;
-  }
-
-  try {
-    const cleaned = extractJsonString(rawResult.data);
-    const parsedJson: unknown = JSON.parse(cleaned);
-    const validated = options.zodSchema.safeParse(parsedJson);
-    if (!validated.success) {
-      return {
-        ok: false,
-        status: 502,
-        error: "AI returned an unexpected JSON format. Please click Retry.",
-      };
-    }
-    return {
-      ok: true,
-      data: validated.data,
-      modelUsed: rawResult.modelUsed,
-    };
-  } catch {
+  if (!geminiKey && !deepseekKey) {
     return {
       ok: false,
-      status: 502,
-      error: "Failed to parse AI JSON response. Please click Retry.",
+      status: 503,
+      error:
+        "No AI API key configured. Add GEMINI_API_KEY in .env.local (for local dev) or paste your own Gemini API key in Settings.",
     };
   }
+
+  const candidates = MODEL_ROUTES[options.tier ?? "fast"].filter((c) =>
+    c.provider === "gemini" ? Boolean(geminiKey) : Boolean(deepseekKey)
+  );
+
+  let saw429 = false;
+  let saw404 = false;
+  let sawParseFailure = false;
+
+  for (const candidate of candidates) {
+    try {
+      const requestedMax = options.maxOutputTokens ?? 8192;
+      const rawText =
+        candidate.provider === "gemini"
+          ? await callGemini({
+              apiKey: geminiKey!,
+              model: candidate.model,
+              systemInstruction: options.systemInstruction,
+              prompt: options.prompt,
+              maxOutputTokens: requestedMax,
+              jsonMode: true,
+              responseSchema: options.responseSchema,
+            })
+          : await callDeepSeek({
+              apiKey: deepseekKey!,
+              model: candidate.model,
+              systemInstruction: options.systemInstruction,
+              prompt: options.prompt,
+              maxOutputTokens: requestedMax,
+              jsonMode: true,
+            });
+
+      const cleaned = extractJsonString(rawText);
+      const parsedJson: unknown = JSON.parse(cleaned);
+      const validated = options.zodSchema.safeParse(parsedJson);
+      if (!validated.success) {
+        sawParseFailure = true;
+        // Fall through to next provider/model in routing table if JSON doesn't match schema
+        continue;
+      }
+
+      return {
+        ok: true,
+        data: validated.data,
+        modelUsed: `${candidate.provider}:${candidate.model}`,
+      };
+    } catch (err) {
+      if (err instanceof SyntaxError) {
+        sawParseFailure = true;
+        continue;
+      }
+      const status = err instanceof ProviderHttpError ? err.status : 500;
+      if (status === 401 || status === 403) {
+        return {
+          ok: false,
+          status,
+          error:
+            "API key missing or rejected (401/403). Please verify your API key in .env.local or Settings.",
+        };
+      }
+      if (status === 429) saw429 = true;
+      if (status === 404) saw404 = true;
+      continue;
+    }
+  }
+
+  if (saw429) {
+    return {
+      ok: false,
+      status: 429,
+      error: "Quota hit (429) — wait a minute, or add your own Gemini API key in Settings.",
+    };
+  }
+  if (saw404 && !sawParseFailure) {
+    return {
+      ok: false,
+      status: 404,
+      error: "Configured AI models are currently unavailable (404). Please check model configuration.",
+    };
+  }
+  return {
+    ok: false,
+    status: 502,
+    error: sawParseFailure
+      ? "AI returned an incomplete JSON payload across models. Please click Retry."
+      : "AI service temporarily unavailable. Please retry in a moment.",
+  };
 }

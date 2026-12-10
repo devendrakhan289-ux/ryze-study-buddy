@@ -68,7 +68,7 @@ export async function POST(request: NextRequest) {
     prompt: `Produce a grounded study summary (bullets and keyTerms) strictly from the following course material:\n\n--- COURSE MATERIAL START ---\n${boundedText}\n--- COURSE MATERIAL END ---`,
     zodSchema: SummaryOutputSchema,
     responseSchema: GeminiSummaryResponseSchema,
-    maxOutputTokens: 2048,
+    maxOutputTokens: 8192,
     bodyApiKey: apiKey,
   });
 

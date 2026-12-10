@@ -24,9 +24,16 @@ export interface QuizQuestion {
   explanation: string;
 }
 
+export interface QuestionGradeDetail {
+  correct: boolean;
+  feedback?: string;
+}
+
 export interface QuizAttempt {
   answers: Record<number, string>;
+  grades?: Record<number, QuestionGradeDetail>;
   score: number;
+  total?: number;
   at: string;
 }
 
@@ -34,12 +41,15 @@ export interface QuizRecord {
   id: string;
   materialId: string;
   questions: QuizQuestion[];
+  modelUsed?: string;
   attempts: QuizAttempt[];
 }
 
 export interface ChatMessage {
   role: "user" | "ai";
   text: string;
+  inMaterial?: boolean;
+  modelUsed?: string;
   at: string;
 }
 
@@ -52,6 +62,9 @@ export interface PlanDay {
 export interface StudyPlan {
   id: string;
   examDate: string;
+  hoursPerDay?: number;
+  materialTitles?: string[];
+  modelUsed?: string;
   days: PlanDay[];
 }
 
