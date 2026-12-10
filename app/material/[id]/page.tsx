@@ -3,8 +3,15 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
+import { ChatPanel } from "@/components/ChatPanel";
+import { QuizPanel } from "@/components/QuizPanel";
 import { STORE_EVENT, loadStore, saveMaterialSummary } from "@/lib/store";
-import type { Material, MaterialSummary } from "@/lib/types";
+import type {
+  ChatMessage,
+  Material,
+  MaterialSummary,
+  QuizRecord,
+} from "@/lib/types";
 
 type ActiveTab = "summary" | "quiz" | "ask";
 
@@ -15,6 +22,8 @@ function MaterialWorkspaceContent() {
   const [mounted, setMounted] = useState(false);
   const [material, setMaterial] = useState<Material | null>(null);
   const [summary, setSummary] = useState<MaterialSummary | null>(null);
+  const [quiz, setQuiz] = useState<QuizRecord | null>(null);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [customApiKey, setCustomApiKey] = useState<string | undefined>(undefined);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>("summary");
@@ -29,6 +38,12 @@ function MaterialWorkspaceContent() {
       const found = store.materials.find((m) => m.id === materialId) ?? null;
       setMaterial(found);
       setSummary(materialId ? (store.summaries[materialId] ?? null) : null);
+      setQuiz(
+        materialId
+          ? (store.quizzes.find((q) => q.materialId === materialId) ?? null)
+          : null
+      );
+      setChatMessages(materialId ? (store.chats[materialId] ?? []) : []);
       setCustomApiKey(store.settings.apiKey);
       setMounted(true);
     };
@@ -134,13 +149,21 @@ function MaterialWorkspaceContent() {
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowSourceText((v) => !v)}
-            className="rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
-          >
-            {showSourceText ? "Hide Lecture Text" : "View Lecture Text"}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowSourceText((v) => !v)}
+              className="rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
+            >
+              {showSourceText ? "Hide Lecture Text" : "View Lecture Text"}
+            </button>
+            <Link
+              href="/plan"
+              className="rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100"
+            >
+              Build Exam Study Plan →
+            </Link>
+          </div>
         </div>
 
         {showSourceText && (
@@ -171,7 +194,7 @@ function MaterialWorkspaceContent() {
                 : "bg-slate-100 text-slate-700 hover:bg-slate-200"
             }`}
           >
-            2. Practice Quiz
+            2. Practice Quiz{quiz ? ` (${quiz.questions.length})` : ""}
           </button>
           <button
             type="button"
@@ -182,12 +205,12 @@ function MaterialWorkspaceContent() {
                 : "bg-slate-100 text-slate-700 hover:bg-slate-200"
             }`}
           >
-            3. Grounded Q&A
+            3. Grounded Q&amp;A{chatMessages.length > 0 ? ` (${chatMessages.length})` : ""}
           </button>
         </div>
       </div>
 
-      {/* Tab Content */}
+      {/* Tab 1: Summary */}
       {activeTab === "summary" && (
         <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -302,34 +325,22 @@ function MaterialWorkspaceContent() {
         </section>
       )}
 
+      {/* Tab 2: Practice Quiz */}
       {activeTab === "quiz" && (
-        <section className="rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-xs">
-          <span className="inline-flex rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700">
-            Scheduled Milestone — Step 3
-          </span>
-          <h2 className="mt-3 text-lg font-bold text-slate-900">
-            Practice Quiz (MCQ + Short Answer)
-          </h2>
-          <p className="mt-1 text-sm text-slate-600">
-            1-click quiz generation and instant grading with explanations will be implemented in the
-            next milestone.
-          </p>
-        </section>
+        <QuizPanel
+          material={material}
+          quiz={quiz}
+          customApiKey={customApiKey}
+        />
       )}
 
+      {/* Tab 3: Grounded Q&A */}
       {activeTab === "ask" && (
-        <section className="rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-xs">
-          <span className="inline-flex rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700">
-            Scheduled Milestone — Step 4
-          </span>
-          <h2 className="mt-3 text-lg font-bold text-slate-900">
-            Source-Grounded Q&A
-          </h2>
-          <p className="mt-1 text-sm text-slate-600">
-            Material-bounded Q&A chat that refuses out-of-scope hallucinations will be implemented
-            in Step 4.
-          </p>
-        </section>
+        <ChatPanel
+          material={material}
+          messages={chatMessages}
+          customApiKey={customApiKey}
+        />
       )}
     </div>
   );

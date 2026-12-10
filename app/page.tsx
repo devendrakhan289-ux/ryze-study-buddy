@@ -339,7 +339,7 @@ export default function HomePage() {
                           href={`/material/${mat.id}`}
                           className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-indigo-500"
                         >
-                          Open Summary →
+                          Study Workspace →
                         </Link>
                         <button
                           type="button"
